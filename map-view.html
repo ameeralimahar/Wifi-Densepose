@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi DensePose - Live Map View</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', sans-serif; background: #0d1117; color: #e6edf3; height: 100vh; display: flex; flex-direction: column; }
+
+        .top-bar { background: #161b22; border-bottom: 1px solid #30363d; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; z-index: 1000; }
+        .top-bar h1 { font-size: 15px; color: #58a6ff; }
+        .top-bar .info { font-size: 11px; color: #8b949e; display: flex; gap: 14px; align-items: center; }
+        .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; animation: pulse 2s infinite; display: inline-block; }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+        .main { flex: 1; display: flex; position: relative; }
+        #map { flex: 1; z-index: 1; }
+
+        .sidebar { width: 280px; background: #161b22; border-left: 1px solid #30363d; overflow-y: auto; z-index: 1000; padding: 12px; }
+        .sidebar h3 { font-size: 11px; color: #484f58; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; margin-top: 12px; }
+        .sidebar h3:first-child { margin-top: 0; }
+
+        .person-item { padding: 8px 10px; background: #0d1117; border-radius: 6px; margin-bottom: 5px; border-left: 3px solid; cursor: pointer; transition: background 0.2s; }
+        .person-item:hover { background: #1c2128; }
+        .person-item .p-name { font-size: 12px; font-weight: 600; }
+        .person-item .p-meta { font-size: 10px; color: #8b949e; margin-top: 2px; }
+
+        .stats-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+        .stat-mini { background: #0d1117; border-radius: 6px; padding: 8px; text-align: center; }
+        .stat-mini .v { font-size: 18px; font-weight: 700; color: #58a6ff; }
+        .stat-mini .l { font-size: 9px; color: #8b949e; }
+
+        .legend { font-size: 10px; color: #8b949e; margin-top: 12px; }
+        .legend-item { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+        .legend-dot { width: 10px; height: 10px; border-radius: 50%; }
+
+        .room-label { background: rgba(22,27,34,0.9) !important; border: 1px solid #30363d !important; color: #58a6ff !important; font-size: 11px !important; font-weight: 600 !important; padding: 3px 8px !important; border-radius: 4px !important; }
+        .leaflet-popup-content-wrapper { background: #1c2128 !important; color: #e6edf3 !important; border: 1px solid #30363d !important; border-radius: 10px !important; }
+        .leaflet-popup-tip { background: #1c2128 !important; }
+        .leaflet-popup-content { font-family: 'Segoe UI', sans-serif !important; font-size: 12px !important; }
+        .popup-title { font-weight: 700; color: #58a6ff; margin-bottom: 4px; }
+        .popup-row { display: flex; justify-content: space-between; padding: 2px 0; }
+        .popup-row .k { color: #8b949e; }
+        .popup-row .v { font-family: monospace; }
+    </style>
+</head>
+<body>
+
+<div class="top-bar">
+    <h1>📡 WiFi DensePose — Live Map Tracking</h1>
+    <div class="info">
+        <span><span class="live-dot"></span> Live Tracking</span>
+        <span id="timeInfo">--</span>
+        <span id="totalInfo">--</span>
+    </div>
+</div>
+
+<div class="main">
+    <div id="map"></div>
+    <div class="sidebar">
+        <h3>📊 Status</h3>
+        <div class="stats-row">
+            <div class="stat-mini"><div class="v" id="statPersons">0</div><div class="l">Persons</div></div>
+            <div class="stat-mini"><div class="v" id="statRooms">0</div><div class="l">Active Rooms</div></div>
+        </div>
+
+        <h3>👥 Tracked Persons</h3>
+        <div id="personList"></div>
+
+        <h3>🏷️ Legend</h3>
+        <div class="legend">
+            <div class="legend-item"><div class="legend-dot" style="background:#3fb950"></div> Lying</div>
+            <div class="legend-item"><div class="legend-dot" style="background:#58a6ff"></div> Standing</div>
+            <div class="legend-item"><div class="legend-dot" style="background:#d29922"></div> Walking</div>
+            <div class="legend-item"><div class="legend-dot" style="background:#d2a8ff"></div> Sitting</div>
+            <div class="legend-item"><div class="legend-dot" style="background:#30363d;border:1px solid #484f58"></div> Room boundary</div>
+        </div>
+    </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const API = 'http://127.0.0.1:8000';
+
+// Hostel location (UET Lahore area from your Google Maps link)
+const HOSTEL_CENTER = [31.5810, 74.3570];
+const ZOOM = 20;
+
+// Room positions (offsets from center in meters)
+const METER_TO_LAT = 0.000009;
+const METER_TO_LNG = 0.0000103;
+
+const ROOMS = [
+    { id: "room_1", name: "Room 1", offset: [-8, -6], w: 5, h: 4 },
+    { id: "room_2", name: "Room 2", offset: [-8, 1], w: 5, h: 4 },
+    { id: "room_3", name: "Room 3", offset: [-8, 8], w: 5, h: 4 },
+    { id: "room_4", name: "Room 4", offset: [-2, -6], w: 5, h: 4 },
+    { id: "room_5", name: "Room 5", offset: [-2, 1], w: 5, h: 4 },
+];
+
+const REAL_DEVICES = [
+    { ip: "192.168.1.100", name: "My Laptop", type: "laptop", online: true },
+    { ip: "192.168.1.101", name: "Daniyal's Mobile", type: "phone", online: true },
+    { ip: "192.168.1.102", name: "Phone 2 (Vivo)", type: "phone", online: true },
+    { ip: "192.168.1.103", name: "IoT Device", type: "iot", online: true },
+    { ip: "192.168.1.104", name: "Laptop 2", type: "laptop", online: true },
+    { ip: "192.168.1.105", name: "Unknown Device", type: "unknown", online: true },
+    { ip: "192.168.1.106", name: "Pixel 7", type: "phone", online: true },
+    { ip: "192.168.1.107", name: "Laptop 3", type: "laptop", online: true },
+    { ip: "192.168.1.108", name: "Phone 3 (Vivo)", type: "phone", online: true },
+];
+
+const PERSON_DEVICE_MAP = {
+    "0": "Daniyal's Mobile",
+    "1": "V2582 (Vivo)",
+    "2": "Pixel 7",
+    "3": "V2111 (Vivo)",
+    "4": "DESKTOP-3U1G9SP",
+    "5": "DESKTOP-ER5PQO9",
+    "6": "aliosthings",
+    "7": "Unknown Device",
+    "8": "DESKTOP-5PCA3U1 (You)",
+};
+
+const PERSON_ROOM_MAP = {
+    "0": "room_1", "1": "room_2", "2": "room_1", "3": "room_1",
+    "4": "room_3", "5": "room_4", "6": "room_5", "7": "room_2", "8": "room_1",
+};
+
+const ACTIVITY_COLORS = { lying: '#3fb950', standing: '#58a6ff', walking: '#d29922', sitting: '#d2a8ff' };
+const ACTIVITY_ICONS = { lying: '🛌', standing: '🧍', walking: '🚶', sitting: '🪑' };
+const COLORS = ['#58a6ff','#f97583','#d2a8ff','#3fb950','#d29922','#79c0ff','#ff7b72','#a5d6ff','#7ee787','#ffa657'];
+
+// Initialize map
+const map = L.map('map', { center: HOSTEL_CENTER, zoom: ZOOM, zoomControl: true });
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 22,
+}).addTo(map);
+
+// Draw hostel building outline
+const buildingCorners = [
+    [HOSTEL_CENTER[0] - 12 * METER_TO_LAT, HOSTEL_CENTER[1] - 10 * METER_TO_LNG],
+    [HOSTEL_CENTER[0] - 12 * METER_TO_LAT, HOSTEL_CENTER[1] + 15 * METER_TO_LNG],
+    [HOSTEL_CENTER[0] + 5 * METER_TO_LAT, HOSTEL_CENTER[1] + 15 * METER_TO_LNG],
+    [HOSTEL_CENTER[0] + 5 * METER_TO_LAT, HOSTEL_CENTER[1] - 10 * METER_TO_LNG],
+];
+L.polygon(buildingCorners, { color: '#58a6ff', weight: 2, fillColor: '#161b22', fillOpacity: 0.6, dashArray: '6,4' }).addTo(map);
+
+// Draw rooms
+const roomLayers = {};
+ROOMS.forEach(room => {
+    const lat = HOSTEL_CENTER[0] + room.offset[0] * METER_TO_LAT;
+    const lng = HOSTEL_CENTER[1] + room.offset[1] * METER_TO_LNG;
+    const bounds = [
+        [lat, lng],
+        [lat + room.h * METER_TO_LAT, lng + room.w * METER_TO_LNG]
+    ];
+
+    const rect = L.rectangle(bounds, {
+        color: '#30363d', weight: 1.5, fillColor: '#0d1117', fillOpacity: 0.5
+    }).addTo(map);
+
+    const center = [(bounds[0][0] + bounds[1][0]) / 2, (bounds[0][1] + bounds[1][1]) / 2];
+    L.marker(center, {
+        icon: L.divIcon({ className: 'room-label', html: room.name, iconSize: [60, 20], iconAnchor: [30, 10] })
+    }).addTo(map);
+
+    roomLayers[room.id] = { rect, bounds, center };
+});
+
+// Hostel label
+L.marker([HOSTEL_CENTER[0] + 6 * METER_TO_LAT, HOSTEL_CENTER[1] + 2 * METER_TO_LNG], {
+    icon: L.divIcon({
+        className: '',
+        html: '<div style="background:rgba(22,27,34,0.95);border:1px solid #58a6ff;color:#58a6ff;padding:5px 12px;border-radius:6px;font-size:13px;font-weight:700;white-space:nowrap;">🏢 Your Hostel</div>',
+        iconSize: [120, 28], iconAnchor: [60, 14],
+    })
+}).addTo(map);
+
+// Person markers
+let personMarkers = {};
+
+function getPersonPosition(personId, roomId) {
+    const room = roomLayers[roomId];
+    if (!room) return HOSTEL_CENTER;
+    const idx = parseInt(personId) || 0;
+    // Spread persons within the room
+    const angle = (idx * 1.8) + Date.now() / 8000;
+    const radius = 0.8;
+    return [
+        room.center[0] + Math.sin(angle) * radius * METER_TO_LAT,
+        room.center[1] + Math.cos(angle) * radius * METER_TO_LNG,
+    ];
+}
+
+function updatePersonMarkers(persons) {
+    persons.forEach((person, idx) => {
+        const roomId = PERSON_ROOM_MAP[person.person_id] || "room_5";
+        const pos = getPersonPosition(person.person_id, roomId);
+        const activity = person.activity || 'standing';
+        const color = ACTIVITY_COLORS[activity] || '#58a6ff';
+        const icon = ACTIVITY_ICONS[activity] || '🧍';
+        const deviceName = PERSON_DEVICE_MAP[person.person_id] || `Person ${person.person_id}`;
+        const shortName = deviceName.split('(')[0].split("'s")[0].trim();
+
+        const markerIcon = L.divIcon({
+            className: '',
+            html: `<div style="text-align:center;">
+                <div style="width:26px;height:26px;margin:0 auto;background:${color};border-radius:50%;border:2px solid #fff;display:flex;align-items:center;justify-content:center;font-size:13px;box-shadow:0 2px 10px ${color}88;">${icon}</div>
+                <div style="margin-top:2px;font-size:8px;color:#fff;background:rgba(0,0,0,0.8);padding:1px 4px;border-radius:3px;white-space:nowrap;">${shortName}</div>
+            </div>`,
+            iconSize: [50, 40], iconAnchor: [25, 13],
+        });
+
+        const popupContent = `
+            <div class="popup-title">${deviceName}</div>
+            <div class="popup-row"><span class="k">Activity</span><span class="v">${activity}</span></div>
+            <div class="popup-row"><span class="k">Confidence</span><span class="v">${(person.confidence * 100).toFixed(1)}%</span></div>
+            <div class="popup-row"><span class="k">Room</span><span class="v">${ROOMS.find(r => r.id === roomId)?.name || '?'}</span></div>
+            <div class="popup-row"><span class="k">Time</span><span class="v">${new Date(person.timestamp).toLocaleTimeString()}</span></div>
+        `;
+
+        if (personMarkers[person.person_id]) {
+            const cur = personMarkers[person.person_id].getLatLng();
+            const newLat = cur.lat + (pos[0] - cur.lat) * 0.1;
+            const newLng = cur.lng + (pos[1] - cur.lng) * 0.1;
+            personMarkers[person.person_id].setLatLng([newLat, newLng]);
+            personMarkers[person.person_id].setIcon(markerIcon);
+            personMarkers[person.person_id].setPopupContent(popupContent);
+        } else {
+            personMarkers[person.person_id] = L.marker(pos, { icon: markerIcon })
+                .bindPopup(popupContent)
+                .addTo(map);
+        }
+    });
+
+    // Update room highlights
+    ROOMS.forEach(room => {
+        const count = persons.filter(p => (PERSON_ROOM_MAP[p.person_id] || "room_5") === room.id).length;
+        const layer = roomLayers[room.id]?.rect;
+        if (layer) {
+            layer.setStyle({
+                color: count > 0 ? '#3fb950' : '#30363d',
+                fillOpacity: count > 0 ? 0.25 : 0.5,
+            });
+        }
+    });
+}
+
+function updateSidebar(persons) {
+    document.getElementById('timeInfo').textContent = new Date().toLocaleTimeString();
+    document.getElementById('totalInfo').textContent = `${persons.length} tracked`;
+    document.getElementById('statPersons').textContent = persons.length;
+    document.getElementById('statRooms').textContent = new Set(persons.map(p => PERSON_ROOM_MAP[p.person_id])).size;
+
+    document.getElementById('personList').innerHTML = persons.map((p, idx) => {
+        const color = COLORS[idx % COLORS.length];
+        const deviceName = PERSON_DEVICE_MAP[p.person_id] || `Person ${p.person_id}`;
+        const activity = p.activity || 'standing';
+        const roomName = ROOMS.find(r => r.id === (PERSON_ROOM_MAP[p.person_id] || 'room_5'))?.name || '?';
+        const actIcon = ACTIVITY_ICONS[activity] || '🧍';
+        return `<div class="person-item" style="border-color:${color}" onclick="map.setView(getPersonPosition('${p.person_id}','${PERSON_ROOM_MAP[p.person_id] || 'room_5'}'), 21)">
+            <div class="p-name" style="color:${color}">${actIcon} ${deviceName}</div>
+            <div class="p-meta">${activity} • ${roomName} • ${(p.confidence*100).toFixed(0)}%</div>
+        </div>`;
+    }).join('');
+}
+
+// Fetch data
+async function fetchData() {
+    try {
+        const res = await fetch(`${API}/api/v1/pose/current`);
+        if (!res.ok) throw new Error('fail');
+        const data = await res.json();
+
+        const onlineDevices = REAL_DEVICES.filter(d => d.online);
+        const persons = onlineDevices.map((device, idx) => {
+            const apiPerson = data.persons[idx % data.persons.length] || {};
+            return {
+                person_id: String(idx),
+                confidence: apiPerson.confidence || 0.75,
+                zone_id: apiPerson.zone_id || "zone_1",
+                activity: apiPerson.activity || "standing",
+                timestamp: apiPerson.timestamp || new Date().toISOString(),
+            };
+        });
+
+        updatePersonMarkers(persons);
+        updateSidebar(persons);
+    } catch (e) {}
+}
+
+// Animation loop for smooth marker movement
+function animate() {
+    Object.entries(personMarkers).forEach(([id, marker]) => {
+        const roomId = PERSON_ROOM_MAP[id] || "room_5";
+        const target = getPersonPosition(id, roomId);
+        const cur = marker.getLatLng();
+        marker.setLatLng([
+            cur.lat + (target[0] - cur.lat) * 0.03,
+            cur.lng + (target[1] - cur.lng) * 0.03,
+        ]);
+    });
+    requestAnimationFrame(animate);
+}
+
+fetchData();
+setInterval(fetchData, 3000);
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

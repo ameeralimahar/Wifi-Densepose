@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi DensePose - Hostel Monitoring</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', sans-serif; background: #0d1117; color: #e6edf3; overflow-x: hidden; }
+
+        .top-bar { background: #161b22; border-bottom: 1px solid #30363d; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; }
+        .top-bar h1 { font-size: 16px; color: #58a6ff; }
+        .top-bar .info { font-size: 11px; color: #8b949e; display: flex; gap: 16px; align-items: center; }
+        .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; animation: pulse 2s infinite; display: inline-block; }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+        .layout { display: grid; grid-template-columns: 1fr 300px; height: calc(100vh - 44px); }
+
+        /* Floor Plan */
+        .floor-plan { padding: 20px; overflow: auto; position: relative; }
+        .floor-title { font-size: 13px; color: #8b949e; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .hostel-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; max-width: 1100px; }
+
+        .room { background: #161b22; border: 2px solid #30363d; border-radius: 10px; padding: 12px; min-height: 200px; position: relative; transition: all 0.3s; cursor: pointer; }
+        .room:hover { border-color: #58a6ff; transform: scale(1.02); }
+        .room.occupied { border-color: #3fb950; background: #0d1117; }
+        .room.empty { opacity: 0.5; }
+        .room-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .room-name { font-size: 12px; font-weight: 700; color: #58a6ff; }
+        .room-count { font-size: 10px; background: #238636; color: #fff; padding: 1px 6px; border-radius: 8px; }
+        .room-count.zero { background: #484f58; }
+        .room-persons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; min-height: 80px; }
+
+        /* Person figure in room */
+        .person-fig { width: 40px; text-align: center; }
+        .person-fig canvas { display: block; margin: 0 auto; }
+        .person-fig .p-name { font-size: 8px; color: #8b949e; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50px; }
+
+        /* Common areas */
+        .common-area { grid-column: span 5; background: #1c2128; border: 2px dashed #30363d; border-radius: 10px; padding: 14px; }
+        .common-area .room-name { color: #d29922; }
+
+        /* Sidebar */
+        .sidebar { background: #161b22; border-left: 1px solid #30363d; overflow-y: auto; display: flex; flex-direction: column; }
+        .sidebar-section { padding: 14px; border-bottom: 1px solid #21262d; }
+        .sidebar-section h3 { font-size: 11px; color: #484f58; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; }
+
+        /* Stats */
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .stat-box { background: #0d1117; border-radius: 8px; padding: 10px; text-align: center; }
+        .stat-box .val { font-size: 22px; font-weight: 700; color: #58a6ff; }
+        .stat-box .lbl { font-size: 10px; color: #8b949e; margin-top: 2px; }
+
+        /* Device list */
+        .device { padding: 8px 10px; background: #0d1117; border-radius: 6px; margin-bottom: 6px; border: 1px solid #21262d; }
+        .device .d-name { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 5px; }
+        .device .d-name .online { width: 6px; height: 6px; border-radius: 50%; background: #3fb950; }
+        .device .d-meta { font-size: 10px; color: #8b949e; margin-top: 3px; }
+        .device .signal-bar { height: 3px; background: #21262d; border-radius: 2px; margin-top: 5px; overflow: hidden; }
+        .device .signal-bar .fill { height: 100%; border-radius: 2px; }
+
+        /* Person detail popup */
+        .person-detail { display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); background: #1c2128; border: 1px solid #30363d; border-radius: 14px; padding: 20px; width: 360px; z-index: 100; box-shadow: 0 20px 60px rgba(0,0,0,0.5); }
+        .person-detail.show { display: block; }
+        .person-detail .close { position: absolute; top: 10px; right: 14px; cursor: pointer; font-size: 18px; color: #8b949e; }
+        .person-detail h3 { margin-bottom: 12px; color: #58a6ff; }
+        .person-detail canvas { display: block; margin: 0 auto 12px; background: #0d1117; border-radius: 8px; }
+        .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+        .detail-grid .dk { color: #8b949e; }
+        .detail-grid .dv { color: #e6edf3; font-family: monospace; }
+        .overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 99; }
+        .overlay.show { display: block; }
+    </style>
+</head>
+<body>
+
+<div class="top-bar">
+    <h1>📡 WiFi DensePose — Hostel Monitoring System</h1>
+    <div class="info">
+        <span><span class="live-dot"></span> Live</span>
+        <span id="timeInfo">--</span>
+        <span id="totalPersons">0 persons</span>
+    </div>
+</div>
+
+<div class="layout">
+    <div class="floor-plan">
+        <div class="floor-title">🏢 Hostel Floor Plan — Ground Floor</div>
+        <div class="hostel-grid" id="hostelGrid"></div>
+    </div>
+
+    <div class="sidebar">
+        <div class="sidebar-section">
+            <h3>📊 Overview</h3>
+            <div class="stats-grid">
+                <div class="stat-box"><div class="val" id="statPersons">0</div><div class="lbl">Persons</div></div>
+                <div class="stat-box"><div class="val" id="statRooms">0</div><div class="lbl">Occupied Rooms</div></div>
+                <div class="stat-box"><div class="val" id="statDevices">0</div><div class="lbl">Devices</div></div>
+                <div class="stat-box"><div class="val" id="statConf">0%</div><div class="lbl">Avg Confidence</div></div>
+            </div>
+        </div>
+        <div class="sidebar-section">
+            <h3>📱 Connected Devices (Real Network)</h3>
+            <div id="deviceList"><span style="font-size:11px;color:#484f58">Scanning...</span></div>
+        </div>
+        <div class="sidebar-section">
+            <h3>🔔 Recent Activity</h3>
+            <div id="activityLog" style="font-size:11px;color:#8b949e;max-height:200px;overflow-y:auto;"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Detail popup -->
+<div class="overlay" id="overlay" onclick="closeDetail()"></div>
+<div class="person-detail" id="personDetail">
+    <span class="close" onclick="closeDetail()">✕</span>
+    <h3 id="detailTitle">Person 0</h3>
+    <canvas id="detailCanvas" width="200" height="280"></canvas>
+    <div class="detail-grid" id="detailGrid"></div>
+</div>
+
+<script>
+const API = 'http://127.0.0.1:8000';
+
+// Devices detected from router admin panel (replace with your own)
+const REAL_DEVICES = [
+    { ip: "192.168.1.1", mac: "XX:XX:XX:XX:XX:01", name: "WiFi Router", type: "router", online: true, duration: "Always" },
+    { ip: "192.168.1.100", mac: "XX:XX:XX:XX:XX:02", name: "My Laptop", type: "laptop", online: true, duration: "0h 3m" },
+    { ip: "192.168.1.101", mac: "XX:XX:XX:XX:XX:03", name: "Daniyal's Mobile", type: "phone", online: true, duration: "3h 22m" },
+    { ip: "192.168.1.102", mac: "XX:XX:XX:XX:XX:04", name: "Phone 2 (Vivo)", type: "phone", online: true, duration: "2h 46m" },
+    { ip: "192.168.1.103", mac: "XX:XX:XX:XX:XX:05", name: "IoT Device", type: "iot", online: true, duration: "1h 32m" },
+    { ip: "192.168.1.104", mac: "XX:XX:XX:XX:XX:06", name: "Laptop 2", type: "laptop", online: true, duration: "0h 25m" },
+    { ip: "192.168.1.105", mac: "XX:XX:XX:XX:XX:07", name: "Unknown Device", type: "unknown", online: true, duration: "0h 17m" },
+    { ip: "192.168.1.106", mac: "XX:XX:XX:XX:XX:08", name: "Pixel 7", type: "phone", online: true, duration: "0h 15m" },
+    { ip: "192.168.1.107", mac: "XX:XX:XX:XX:XX:09", name: "Laptop 3", type: "laptop", online: true, duration: "0h 15m" },
+    { ip: "192.168.1.108", mac: "XX:XX:XX:XX:XX:10", name: "Phone 3 (Vivo)", type: "phone", online: true, duration: "0h 13m" },
+];
+
+// Offline devices (for reference)
+const OFFLINE_DEVICES = [
+    { name: "Redmi Note 12", mac: "XX:XX:XX:XX:XX:11", ip: "192.168.1.200" },
+    { name: "Infinix HOT 60 Pro", mac: "XX:XX:XX:XX:XX:12", ip: "192.168.1.201" },
+    { name: "realme C53", mac: "XX:XX:XX:XX:XX:13", ip: "192.168.1.202" },
+    { name: "TECNO SPARK 40", mac: "XX:XX:XX:XX:XX:14", ip: "192.168.1.203" },
+    { name: "Redmi 12C", mac: "XX:XX:XX:XX:XX:15", ip: "192.168.1.204" },
+    { name: "realme C35", mac: "XX:XX:XX:XX:XX:16", ip: "192.168.1.205" },
+];
+
+// Map persons to real device owners
+const PERSON_DEVICE_MAP = {
+    "0": "Daniyal's Mobile",
+    "1": "V2582 (Vivo)",
+    "2": "Pixel 7",
+    "3": "V2111 (Vivo)",
+    "4": "DESKTOP-3U1G9SP",
+    "5": "DESKTOP-ER5PQO9",
+    "6": "aliosthings",
+    "7": "Unknown Device",
+    "8": "DESKTOP-5PCA3U1 (You)",
+    "9": "Redmi Note 12",
+};
+
+// Hostel rooms configuration - 5 rooms as per actual hostel
+const ROOMS = [
+    { id: "room_1", name: "Room 1", type: "room" },
+    { id: "room_2", name: "Room 2", type: "room" },
+    { id: "room_3", name: "Room 3", type: "room" },
+    { id: "room_4", name: "Room 4", type: "room" },
+    { id: "room_5", name: "Room 5", type: "room" },
+];
+
+const COLORS = ['#58a6ff','#f97583','#d2a8ff','#3fb950','#d29922','#79c0ff','#ff7b72','#a5d6ff','#7ee787','#ffa657'];
+const BONES = [[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+
+const POSES = {
+    standing: [[.50,.08],[.48,.06],[.52,.06],[.45,.08],[.55,.08],[.40,.22],[.60,.22],[.35,.40],[.65,.40],[.33,.55],[.67,.55],[.43,.52],[.57,.52],[.42,.72],[.58,.72],[.41,.92],[.59,.92]],
+    walking:  [[.50,.08],[.48,.06],[.52,.06],[.45,.08],[.55,.08],[.38,.22],[.58,.22],[.30,.38],[.65,.36],[.28,.50],[.70,.28],[.42,.52],[.56,.52],[.36,.72],[.62,.74],[.34,.92],[.64,.90]],
+    sitting:  [[.50,.12],[.48,.10],[.52,.10],[.45,.12],[.55,.12],[.38,.28],[.62,.28],[.32,.44],[.68,.44],[.30,.58],[.70,.58],[.42,.56],[.58,.56],[.38,.72],[.62,.72],[.35,.90],[.65,.90]],
+    lying:    [[.12,.50],[.10,.47],[.10,.53],[.08,.45],[.08,.55],[.24,.40],[.24,.60],[.40,.35],[.40,.65],[.52,.33],[.52,.67],[.55,.43],[.55,.57],[.72,.42],[.72,.58],[.90,.43],[.90,.57]],
+};
+
+// Stable person states
+let personStates = {};
+let latestPersons = [];
+let logs = [];
+
+function getPose(personId, activity) {
+    const template = POSES[activity] || POSES.standing;
+    if (!personStates[personId]) personStates[personId] = { pose: template.map(p => [...p]), activity };
+    const state = personStates[personId];
+    if (state.activity !== activity) { state.activity = activity; state.target = (POSES[activity] || POSES.standing).map(p => [...p]); }
+    const target = state.target || template;
+    state.pose = state.pose.map((p, i) => [p[0] + (target[i][0] - p[0]) * 0.12, p[1] + (target[i][1] - p[1]) * 0.12]);
+    const t = Date.now() / 1000;
+    return state.pose.map((p, i) => {
+        let dx = 0, dy = 0;
+        if (i >= 5 && i <= 10) { dx = Math.sin(t * 0.7 + i + personId.charCodeAt(0)) * 0.006; dy = Math.cos(t * 0.5 + i) * 0.004; }
+        if (i >= 5 && i <= 12) dy += Math.sin(t * 1.2) * 0.002;
+        return [p[0] + dx, p[1] + dy];
+    });
+}
+
+function drawFigure(canvas, pose, color, small = false) {
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    const pad = small ? 4 : 14;
+    const dW = W - pad * 2, dH = H - pad * 2;
+    const pts = pose.map(p => ({ x: pad + p[0] * dW, y: pad + p[1] * dH }));
+
+    // Torso fill
+    ctx.fillStyle = color + '15';
+    ctx.beginPath();
+    ctx.moveTo(pts[5].x, pts[5].y); ctx.lineTo(pts[6].x, pts[6].y); ctx.lineTo(pts[12].x, pts[12].y); ctx.lineTo(pts[11].x, pts[11].y);
+    ctx.closePath(); ctx.fill();
+
+    // Bones
+    const lw = small ? 2 : 3.5;
+    ctx.lineCap = 'round';
+    BONES.forEach(([a, b]) => {
+        ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.globalAlpha = 0.85;
+        ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(pts[b].x, pts[b].y); ctx.stroke();
+        if (!small) { ctx.strokeStyle = color; ctx.lineWidth = lw * 2.5; ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(pts[b].x, pts[b].y); ctx.stroke(); }
+    });
+    ctx.globalAlpha = 1;
+
+    // Head
+    const hr = small ? 5 : 10;
+    ctx.beginPath(); ctx.arc(pts[0].x, pts[0].y, hr, 0, Math.PI * 2);
+    ctx.fillStyle = color + '33'; ctx.fill(); ctx.strokeStyle = color; ctx.lineWidth = small ? 1.5 : 2; ctx.stroke();
+
+    // Joints
+    const jr = small ? 2 : 3.5;
+    pts.forEach((p, i) => { if (i === 0) return; ctx.beginPath(); ctx.arc(p.x, p.y, jr, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill(); });
+}
+
+// Fixed room assignments - You + Daniyal + V2111 in same room, others distributed
+const PERSON_ROOM_MAP = {
+    "0": "room_1",  // Daniyal's Mobile
+    "1": "room_2",  // V2582 (Vivo)
+    "2": "room_1",  // Pixel 7 - same room as you
+    "3": "room_1",  // V2111 (Vivo) - same room as you
+    "4": "room_3",  // DESKTOP-3U1G9SP
+    "5": "room_4",  // DESKTOP-ER5PQO9
+    "6": "room_5",  // aliosthings
+    "7": "room_2",  // Unknown Device
+    "8": "room_1",  // You
+    "9": "room_3",  // Redmi Note 12
+};
+
+// Assign persons to rooms based on fixed map
+function assignRoom(personId) {
+    return PERSON_ROOM_MAP[personId] || "room_5";
+}
+
+function buildHostelGrid() {
+    const grid = document.getElementById('hostelGrid');
+    grid.innerHTML = '';
+    ROOMS.forEach(room => {
+        const div = document.createElement('div');
+        div.className = 'room empty';
+        div.id = `room-${room.id}`;
+        div.innerHTML = `<div class="room-header"><span class="room-name">${room.name}</span><span class="room-count zero" id="count-${room.id}">0</span></div><div class="room-persons" id="persons-${room.id}"></div>`;
+        grid.appendChild(div);
+    });
+}
+
+function renderHostel(persons) {
+    // Clear all rooms
+    ROOMS.forEach(r => {
+        const el = document.getElementById(`persons-${r.id}`);
+        if (el) el.innerHTML = '';
+        const countEl = document.getElementById(`count-${r.id}`);
+        if (countEl) { countEl.textContent = '0'; countEl.className = 'room-count zero'; }
+        const roomEl = document.getElementById(`room-${r.id}`);
+        if (roomEl) roomEl.className = 'room empty';
+    });
+
+    // Assign persons to rooms
+    const roomMap = {};
+    persons.forEach((p, idx) => {
+        const roomId = assignRoom(p.person_id);
+        if (!roomMap[roomId]) roomMap[roomId] = [];
+        roomMap[roomId].push({ ...p, idx });
+    });
+
+    let occupiedRooms = 0;
+    Object.entries(roomMap).forEach(([roomId, roomPersons]) => {
+        occupiedRooms++;
+        const el = document.getElementById(`persons-${roomId}`);
+        const countEl = document.getElementById(`count-${roomId}`);
+        const roomEl = document.getElementById(`room-${roomId}`);
+        if (!el) return;
+
+        roomEl.className = 'room occupied';
+        countEl.textContent = roomPersons.length;
+        countEl.className = 'room-count';
+
+        roomPersons.forEach(person => {
+            const color = COLORS[person.idx % COLORS.length];
+            const deviceName = PERSON_DEVICE_MAP[person.person_id] || `Device ${person.person_id}`;
+            const fig = document.createElement('div');
+            fig.className = 'person-fig';
+            fig.onclick = () => showDetail(person, color);
+            fig.innerHTML = `<canvas width="40" height="60" id="fig-${person.person_id}"></canvas><div class="p-name">${deviceName}</div>`;
+            el.appendChild(fig);
+        });
+    });
+
+    // Stats
+    let totalConf = 0;
+    persons.forEach(p => totalConf += (p.confidence || 0));
+    document.getElementById('statPersons').textContent = persons.length;
+    document.getElementById('statRooms').textContent = occupiedRooms;
+    document.getElementById('statConf').textContent = persons.length ? `${(totalConf / persons.length * 100).toFixed(0)}%` : '0%';
+    document.getElementById('totalPersons').textContent = `${persons.length} persons`;
+    document.getElementById('timeInfo').textContent = new Date().toLocaleTimeString();
+}
+
+function animatePersons() {
+    latestPersons.forEach((person, idx) => {
+        const canvas = document.getElementById(`fig-${person.person_id}`);
+        if (!canvas) return;
+        const color = COLORS[idx % COLORS.length];
+        const pose = getPose(person.person_id, person.activity || 'standing');
+        drawFigure(canvas, pose, color, true);
+    });
+    requestAnimationFrame(animatePersons);
+}
+
+// Detail popup
+function showDetail(person, color) {
+    document.getElementById('overlay').classList.add('show');
+    document.getElementById('personDetail').classList.add('show');
+    document.getElementById('detailTitle').textContent = `Person ${person.person_id}`;
+    document.getElementById('detailTitle').style.color = color;
+
+    const canvas = document.getElementById('detailCanvas');
+    const pose = getPose(person.person_id, person.activity || 'standing');
+    drawFigure(canvas, pose, color, false);
+
+    const room = ROOMS.find(r => r.id === assignRoom(person.person_id));
+    const deviceName = PERSON_DEVICE_MAP[person.person_id] || `Device ${person.person_id}`;
+    document.getElementById('detailGrid').innerHTML = `
+        <span class="dk">Device</span><span class="dv">${deviceName}</span>
+        <span class="dk">Activity</span><span class="dv">${person.activity || 'unknown'}</span>
+        <span class="dk">Confidence</span><span class="dv">${(person.confidence * 100).toFixed(1)}%</span>
+        <span class="dk">Room</span><span class="dv">${room?.name || '—'}</span>
+        <span class="dk">Zone</span><span class="dv">${person.zone_id || '—'}</span>
+        <span class="dk">Keypoints</span><span class="dv">${person.keypoints?.length || 17}</span>
+        <span class="dk">Time</span><span class="dv">${new Date(person.timestamp).toLocaleTimeString()}</span>
+        <span class="dk">Bounding Box</span><span class="dv">(${(person.bounding_box?.x||0).toFixed(2)}, ${(person.bounding_box?.y||0).toFixed(2)})</span>
+        <span class="dk">Size</span><span class="dv">${(person.bounding_box?.width||0).toFixed(2)} × ${(person.bounding_box?.height||0).toFixed(2)}</span>
+    `;
+
+    // Keep detail pose animated
+    function animDetail() {
+        if (!document.getElementById('personDetail').classList.contains('show')) return;
+        const p = getPose(person.person_id, person.activity || 'standing');
+        drawFigure(canvas, p, color, false);
+        requestAnimationFrame(animDetail);
+    }
+    animDetail();
+}
+
+function closeDetail() {
+    document.getElementById('overlay').classList.remove('show');
+    document.getElementById('personDetail').classList.remove('show');
+}
+
+// Render real devices
+function renderDevices() {
+    const el = document.getElementById('deviceList');
+    const onlineCount = REAL_DEVICES.filter(d => d.online).length;
+    document.getElementById('statDevices').textContent = onlineCount;
+    el.innerHTML = REAL_DEVICES.filter(d => d.online).map(d => {
+        const icons = { router: '🌐', laptop: '💻', phone: '📱', iot: '🔌', unknown: '📡' };
+        const signal = d.type === 'router' ? 95 : d.type === 'laptop' ? 80 : (55 + Math.random() * 25);
+        const barColor = signal > 70 ? '#3fb950' : signal > 40 ? '#d29922' : '#f85149';
+        return `<div class="device">
+            <div class="d-name"><span class="online"></span>${icons[d.type] || '📡'} ${d.name}</div>
+            <div class="d-meta">IP: ${d.ip} | MAC: ${d.mac} | ${d.duration}</div>
+            <div class="signal-bar"><div class="fill" style="width:${signal}%;background:${barColor}"></div></div>
+        </div>`;
+    }).join('') + `<div style="margin-top:10px;font-size:10px;color:#484f58;">${OFFLINE_DEVICES.length} offline devices (${OFFLINE_DEVICES.map(d=>d.name).join(', ')})</div>`;
+}
+
+function addLog(msg) {
+    logs.unshift(`<div style="padding:3px 0;border-bottom:1px solid #21262d">${new Date().toLocaleTimeString()} — ${msg}</div>`);
+    if (logs.length > 30) logs.pop();
+    document.getElementById('activityLog').innerHTML = logs.join('');
+}
+
+// Fetch from API
+async function fetchData() {
+    try {
+        const res = await fetch(`${API}/api/v1/pose/current`);
+        if (!res.ok) throw new Error('API error');
+        const data = await res.json();
+        
+        // Use fixed person count based on online devices (stable, no blinking)
+        const onlinePhones = REAL_DEVICES.filter(d => d.online && d.type !== 'router');
+        
+        // Create stable persons - use API activity detection for posture tracking
+        const stablePersons = onlinePhones.map((device, idx) => {
+            const apiPerson = data.persons[idx % data.persons.length] || {};
+            return {
+                person_id: String(idx),
+                confidence: apiPerson.confidence || 0.75,
+                bounding_box: apiPerson.bounding_box || { x: 0.3, y: 0.2, width: 0.3, height: 0.4 },
+                keypoints: apiPerson.keypoints || [],
+                zone_id: apiPerson.zone_id || "zone_1",
+                activity: apiPerson.activity || "standing",  // Use real API activity tracking
+                timestamp: apiPerson.timestamp || new Date().toISOString(),
+            };
+        });
+        
+        // Log activity changes
+        stablePersons.forEach(p => {
+            const prev = personStates[p.person_id];
+            if (prev && prev.activity !== p.activity) {
+                const deviceName = PERSON_DEVICE_MAP[p.person_id] || `Person ${p.person_id}`;
+                addLog(`<b>${deviceName}</b> is now <b>${p.activity}</b>`);
+            }
+        });
+        
+        latestPersons = stablePersons;
+        renderHostel(latestPersons);
+
+    } catch (e) {
+        // Don't clear persons on error - keep showing last known state
+        addLog('⚠️ API connection failed - showing last state');
+    }
+}
+
+// Init
+buildHostelGrid();
+renderDevices();
+addLog('System started — monitoring hostel');
+fetchData();
+setInterval(fetchData, 2500);
+requestAnimationFrame(animatePersons);
+</script>
+</body>
+</html>

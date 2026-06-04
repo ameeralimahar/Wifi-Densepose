@@ -20,7 +20,7 @@ from src.middleware.auth import AuthenticationMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from src.middleware.rate_limit import RateLimitMiddleware
 from src.middleware.error_handler import ErrorHandlingMiddleware
-from src.api.routers import pose, stream, health
+from src.api.routers import pose, stream, health, network
 from src.api.websocket.connection_manager import connection_manager
 
 logger = logging.getLogger(__name__)
@@ -195,6 +195,13 @@ def setup_routers(app: FastAPI, settings: Settings):
         stream.router,
         prefix=f"{settings.api_prefix}/stream",
         tags=["Streaming"]
+    )
+    
+    # Network scanner router
+    app.include_router(
+        network.router,
+        prefix=f"{settings.api_prefix}",
+        tags=["Network"]
     )
 
 

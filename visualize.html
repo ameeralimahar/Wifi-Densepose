@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi DensePose - Live Visualization</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1419; color: #e7e9ea; min-height: 100vh; }
+        
+        .header { background: #1a1f25; border-bottom: 1px solid #2f3640; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; }
+        .header h1 { font-size: 20px; color: #1fb8cd; }
+        .header .status { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+        .header .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+        .header .dot.connected { background: #00e676; animation: pulse 2s infinite; }
+        .header .dot.error { background: #ff5252; }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+        .main { display: grid; grid-template-columns: 1fr 320px; height: calc(100vh - 60px); }
+        
+        /* Canvas area */
+        .canvas-area { position: relative; display: flex; align-items: center; justify-content: center; background: #0a0e12; }
+        canvas { border-radius: 8px; }
+        .fps-counter { position: absolute; top: 12px; left: 12px; background: rgba(0,0,0,0.7); padding: 4px 10px; border-radius: 4px; font-size: 12px; font-family: monospace; color: #aaa; }
+
+        /* Sidebar */
+        .sidebar { background: #1a1f25; border-left: 1px solid #2f3640; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+        .panel { background: #222830; border-radius: 10px; padding: 14px; border: 1px solid #2f3640; }
+        .panel h3 { font-size: 13px; color: #8899a6; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; }
+        
+        .stat-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #2f3640; font-size: 13px; }
+        .stat-row:last-child { border: none; }
+        .stat-label { color: #8899a6; }
+        .stat-value { color: #e7e9ea; font-weight: 600; font-family: monospace; }
+        .stat-value.highlight { color: #1fb8cd; }
+
+        /* Person cards */
+        .person-card { background: #1a1f25; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; border-left: 3px solid; }
+        .person-card .name { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+        .person-card .details { font-size: 11px; color: #8899a6; }
+        .person-colors { display: flex; gap: 4px; margin-top: 6px; }
+        .person-colors span { width: 12px; height: 12px; border-radius: 3px; }
+
+        /* Controls */
+        .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+        .btn { padding: 8px 14px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: 600; transition: all 0.2s; }
+        .btn-primary { background: #1fb8cd; color: #0f1419; }
+        .btn-primary:hover { background: #17a2b8; }
+        .btn-secondary { background: #2f3640; color: #e7e9ea; }
+        .btn-secondary:hover { background: #3a4550; }
+        .btn-danger { background: #ff5252; color: #fff; }
+        .btn-danger:hover { background: #e04848; }
+        .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+        /* Activity log */
+        .log { max-height: 150px; overflow-y: auto; font-size: 11px; font-family: monospace; }
+        .log-entry { padding: 3px 0; color: #8899a6; border-bottom: 1px solid #1a1f25; }
+        .log-entry .time { color: #555; }
+        .log-entry.event { color: #ffa726; }
+        .log-entry.detection { color: #66bb6a; }
+
+        /* Responsive */
+        @media (max-width: 900px) {
+            .main { grid-template-columns: 1fr; }
+            .sidebar { max-height: 40vh; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📡 WiFi DensePose</h1>
+        <div class="status">
+            <div class="dot" id="statusDot"></div>
+            <span id="statusText">Connecting...</span>
+        </div>
+    </div>
+
+    <div class="main">
+        <div class="canvas-area">
+            <canvas id="poseCanvas" width="640" height="480"></canvas>
+            <div class="fps-counter" id="fpsCounter">0 FPS | 0ms</div>
+        </div>
+
+        <div class="sidebar">
+            <!-- Controls -->
+            <div class="panel">
+                <h3>Controls</h3>
+                <div class="controls">
+                    <button class="btn btn-primary" id="btnStart">▶ Start</button>
+                    <button class="btn btn-danger" id="btnStop" disabled>⏹ Stop</button>
+                    <button class="btn btn-secondary" id="btnSnapshot">📷 Snapshot</button>
+                </div>
+            </div>
+
+            <!-- System Stats -->
+            <div class="panel">
+                <h3>System</h3>
+                <div class="stat-row"><span class="stat-label">API Status</span><span class="stat-value" id="apiStatus">--</span></div>
+                <div class="stat-row"><span class="stat-label">Environment</span><span class="stat-value" id="envInfo">--</span></div>
+                <div class="stat-row"><span class="stat-label">Mock Mode</span><span class="stat-value highlight" id="mockMode">--</span></div>
+                <div class="stat-row"><span class="stat-label">WebSocket</span><span class="stat-value" id="wsStatus">Disconnected</span></div>
+            </div>
+
+            <!-- Detection Stats -->
+            <div class="panel">
+                <h3>Detection</h3>
+                <div class="stat-row"><span class="stat-label">Persons</span><span class="stat-value highlight" id="personCount">0</span></div>
+                <div class="stat-row"><span class="stat-label">Avg Confidence</span><span class="stat-value" id="avgConf">0%</span></div>
+                <div class="stat-row"><span class="stat-label">Processing</span><span class="stat-value" id="procTime">0 ms</span></div>
+                <div class="stat-row"><span class="stat-label">Total Frames</span><span class="stat-value" id="totalFrames">0</span></div>
+            </div>
+
+            <!-- Detected Persons -->
+            <div class="panel">
+                <h3>Detected Persons</h3>
+                <div id="personList"><span style="font-size:12px;color:#555;">No detections yet</span></div>
+            </div>
+
+            <!-- Activity Log -->
+            <div class="panel">
+                <h3>Activity Log</h3>
+                <div class="log" id="activityLog"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    const API_BASE = 'http://127.0.0.1:8000';
+    const WS_URL = `ws://127.0.0.1:8000/api/v1/stream/pose`;
+
+    const canvas = document.getElementById('poseCanvas');
+    const ctx = canvas.getContext('2d');
+
+    let ws = null;
+    let running = false;
+    let pollInterval = null;
+    let frameCount = 0;
+    let lastFpsTime = Date.now();
+    let fps = 0;
+
+    // Person colors
+    const COLORS = ['#1fb8cd','#ff6b6b','#ffa726','#66bb6a','#ab47bc','#42a5f5','#ec407a','#26c6da','#ffee58','#8d6e63'];
+    
+    // Skeleton connections (COCO keypoint pairs)
+    const SKELETON = [
+        [0,1],[0,2],[1,3],[2,4],  // head
+        [5,6],[5,7],[7,9],[6,8],[8,10],  // arms
+        [5,11],[6,12],[11,12],  // torso
+        [11,13],[13,15],[12,14],[14,16]  // legs
+    ];
+
+    const KEYPOINT_NAMES = ['nose','left_eye','right_eye','left_ear','right_ear',
+        'left_shoulder','right_shoulder','left_elbow','right_elbow',
+        'left_wrist','right_wrist','left_hip','right_hip',
+        'left_knee','right_knee','left_ankle','right_ankle'];
+
+    // --- UI Updates ---
+    function setStatus(connected, text) {
+        document.getElementById('statusDot').className = `dot ${connected ? 'connected' : 'error'}`;
+        document.getElementById('statusText').textContent = text;
+    }
+
+    function addLog(msg, type = '') {
+        const log = document.getElementById('activityLog');
+        const time = new Date().toLocaleTimeString();
+        log.innerHTML = `<div class="log-entry ${type}"><span class="time">${time}</span> ${msg}</div>` + log.innerHTML;
+        if (log.children.length > 50) log.lastChild.remove();
+    }
+
+    // --- API Calls ---
+    async function checkAPI() {
+        try {
+            const res = await fetch(`${API_BASE}/`);
+            const data = await res.json();
+            document.getElementById('apiStatus').textContent = '✓ Online';
+            document.getElementById('envInfo').textContent = data.environment;
+            document.getElementById('mockMode').textContent = data.features.real_time_processing ? 'Active' : 'Off';
+            setStatus(true, 'Connected to API');
+            addLog('API connection established', 'detection');
+            return true;
+        } catch (e) {
+            document.getElementById('apiStatus').textContent = '✗ Offline';
+            setStatus(false, 'API Unreachable');
+            addLog('Cannot reach API server', 'event');
+            return false;
+        }
+    }
+
+    async function fetchPoseData() {
+        try {
+            const res = await fetch(`${API_BASE}/api/v1/pose/current`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // --- WebSocket ---
+    function connectWebSocket() {
+        if (ws && ws.readyState === WebSocket.OPEN) return;
+        
+        try {
+            ws = new WebSocket(WS_URL);
+            
+            ws.onopen = () => {
+                document.getElementById('wsStatus').textContent = 'Connected';
+                addLog('WebSocket connected', 'detection');
+            };
+            
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    if (data.type === 'pose_data' || data.persons) {
+                        renderFrame(data);
+                    }
+                } catch (e) {}
+            };
+            
+            ws.onclose = () => {
+                document.getElementById('wsStatus').textContent = 'Disconnected';
+                // Reconnect after 3s if still running
+                if (running) setTimeout(connectWebSocket, 3000);
+            };
+            
+            ws.onerror = () => {
+                document.getElementById('wsStatus').textContent = 'Error';
+            };
+        } catch (e) {
+            addLog('WebSocket connection failed', 'event');
+        }
+    }
+
+    // --- Rendering ---
+    function renderFrame(data) {
+        const persons = data.persons || [];
+        const procTime = data.processing_time_ms || Math.random() * 30 + 10;
+        
+        frameCount++;
+        const now = Date.now();
+        if (now - lastFpsTime >= 1000) {
+            fps = frameCount;
+            frameCount = 0;
+            lastFpsTime = now;
+        }
+        document.getElementById('fpsCounter').textContent = `${fps} FPS | ${procTime.toFixed(1)}ms`;
+        document.getElementById('totalFrames').textContent = parseInt(document.getElementById('totalFrames').textContent) + 1;
+
+        // Clear canvas
+        ctx.fillStyle = '#0a0e12';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Draw grid
+        ctx.strokeStyle = '#1a2030';
+        ctx.lineWidth = 0.5;
+        for (let x = 0; x < canvas.width; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
+        for (let y = 0; y < canvas.height; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+
+        // Draw room boundaries
+        ctx.strokeStyle = '#2f3640';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(30, 30, canvas.width - 60, canvas.height - 60);
+        
+        // WiFi signal indicators
+        ctx.fillStyle = '#1fb8cd33';
+        ctx.beginPath(); ctx.arc(50, 50, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(canvas.width - 50, 50, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(canvas.width / 2, canvas.height - 40, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#1fb8cd';
+        ctx.font = '10px monospace';
+        ctx.fillText('AP1', 40, 54);
+        ctx.fillText('AP2', canvas.width - 62, 54);
+        ctx.fillText('AP3', canvas.width / 2 - 10, canvas.height - 36);
+
+        // Update stats
+        document.getElementById('personCount').textContent = persons.length;
+        
+        let totalConf = 0;
+        const personListEl = document.getElementById('personList');
+        personListEl.innerHTML = '';
+
+        // Draw each person
+        persons.forEach((person, i) => {
+            const color = COLORS[i % COLORS.length];
+            const conf = person.confidence || 0.85;
+            totalConf += conf;
+
+            // Draw bounding box - scale normalized coords
+            if (person.bounding_box) {
+                const bb = person.bounding_box;
+                const bx = (bb.x <= 1 ? bb.x * canvas.width : bb.x);
+                const by = (bb.y <= 1 ? bb.y * canvas.height : bb.y);
+                const bw = (bb.width <= 1 ? bb.width * canvas.width : bb.width);
+                const bh = (bb.height <= 1 ? bb.height * canvas.height : bb.height);
+                ctx.strokeStyle = color + '88';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([5, 3]);
+                ctx.strokeRect(bx, by, bw, bh);
+                ctx.setLineDash([]);
+                
+                // Person label
+                ctx.fillStyle = color;
+                ctx.font = 'bold 11px monospace';
+                ctx.fillText(`P${person.person_id} ${(conf*100).toFixed(0)}%`, bx, by - 5);
+            }
+
+            // Draw keypoints and skeleton - scale normalized coords to canvas
+            let kps = person.keypoints || [];
+            kps = kps.map(kp => ({
+                x: (kp.x <= 1 ? kp.x * canvas.width : kp.x),
+                y: (kp.y <= 1 ? kp.y * canvas.height : kp.y),
+                confidence: kp.confidence || 0.8
+            }));
+            if (kps.length === 0) kps = generateMockKeypoints(i, persons.length);
+            
+            // Draw skeleton lines
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = color + 'cc';
+            SKELETON.forEach(([a, b]) => {
+                const kpA = kps[a];
+                const kpB = kps[b];
+                if (kpA && kpB && (kpA.confidence || 0.8) > 0.3 && (kpB.confidence || 0.8) > 0.3) {
+                    ctx.beginPath();
+                    ctx.moveTo(kpA.x, kpA.y);
+                    ctx.lineTo(kpB.x, kpB.y);
+                    ctx.stroke();
+                }
+            });
+
+            // Draw keypoint circles
+            kps.forEach((kp, ki) => {
+                if (!kp || (kp.confidence || 0.8) < 0.3) return;
+                ctx.beginPath();
+                ctx.arc(kp.x, kp.y, ki === 0 ? 6 : 4, 0, Math.PI * 2);
+                ctx.fillStyle = color;
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            });
+
+            // Person card
+            const card = document.createElement('div');
+            card.className = 'person-card';
+            card.style.borderColor = color;
+            card.innerHTML = `
+                <div class="name" style="color:${color}">Person ${person.person_id || i + 1}</div>
+                <div class="details">Confidence: ${(conf * 100).toFixed(1)}% | ${person.activity || 'standing'}</div>
+            `;
+            personListEl.appendChild(card);
+        });
+
+        const avgConf = persons.length > 0 ? (totalConf / persons.length * 100).toFixed(1) : 0;
+        document.getElementById('avgConf').textContent = `${avgConf}%`;
+        document.getElementById('procTime').textContent = `${procTime.toFixed(1)} ms`;
+    }
+
+    function generateMockKeypoints(personIdx, totalPersons) {
+        const centerX = canvas.width / (totalPersons + 1) * (personIdx + 1);
+        const centerY = canvas.height / 2 + Math.sin(Date.now() / 1000 + personIdx) * 20;
+        const scale = 0.8;
+
+        // Generate body keypoints relative to center
+        const baseKps = [
+            {x: 0, y: -100},   // nose
+            {x: -10, y: -110}, // left eye
+            {x: 10, y: -110},  // right eye
+            {x: -20, y: -105}, // left ear
+            {x: 20, y: -105},  // right ear
+            {x: -40, y: -60},  // left shoulder
+            {x: 40, y: -60},   // right shoulder
+            {x: -60 + Math.sin(Date.now()/800 + personIdx) * 15, y: -20}, // left elbow
+            {x: 60 + Math.cos(Date.now()/900 + personIdx) * 15, y: -20},  // right elbow
+            {x: -70 + Math.sin(Date.now()/700 + personIdx) * 20, y: 20},  // left wrist
+            {x: 70 + Math.cos(Date.now()/750 + personIdx) * 20, y: 20},   // right wrist
+            {x: -25, y: 30},   // left hip
+            {x: 25, y: 30},    // right hip
+            {x: -30 + Math.sin(Date.now()/1200 + personIdx) * 5, y: 80},  // left knee
+            {x: 30 + Math.cos(Date.now()/1100 + personIdx) * 5, y: 80},   // right knee
+            {x: -30, y: 130},  // left ankle
+            {x: 30, y: 130},   // right ankle
+        ];
+
+        return baseKps.map(kp => ({
+            x: centerX + kp.x * scale,
+            y: centerY + kp.y * scale,
+            confidence: 0.7 + Math.random() * 0.3
+        }));
+    }
+
+    // --- Polling (fallback when WebSocket doesn't push data) ---
+    function startPolling() {
+        if (pollInterval) return;
+        pollInterval = setInterval(async () => {
+            if (!running) return;
+            const data = await fetchPoseData();
+            if (data) {
+                renderFrame(data);
+            }
+        }, 1000 / 15); // 15 FPS polling
+    }
+
+    function stopPolling() {
+        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    }
+
+    function generateMockPersons() {
+        const count = 1 + Math.floor(Math.random() * 3);
+        const persons = [];
+        for (let i = 0; i < count; i++) {
+            persons.push({
+                person_id: `P${i + 1}`,
+                confidence: 0.75 + Math.random() * 0.2,
+                activity: ['standing', 'walking', 'sitting', 'waving'][Math.floor(Math.random() * 4)],
+                keypoints: null // will use generated
+            });
+        }
+        return persons;
+    }
+
+    // --- Button handlers ---
+    document.getElementById('btnStart').onclick = async () => {
+        running = true;
+        document.getElementById('btnStart').disabled = true;
+        document.getElementById('btnStop').disabled = false;
+        addLog('Visualization started', 'detection');
+        connectWebSocket();
+        startPolling();
+    };
+
+    document.getElementById('btnStop').onclick = () => {
+        running = false;
+        document.getElementById('btnStart').disabled = false;
+        document.getElementById('btnStop').disabled = true;
+        stopPolling();
+        if (ws) { ws.close(); ws = null; }
+        addLog('Visualization stopped', 'event');
+        document.getElementById('wsStatus').textContent = 'Disconnected';
+    };
+
+    document.getElementById('btnSnapshot').onclick = () => {
+        const link = document.createElement('a');
+        link.download = `wifi-densepose-${Date.now()}.png`;
+        link.href = canvas.toDataURL();
+        link.click();
+        addLog('Snapshot saved', 'detection');
+    };
+
+    // --- Init ---
+    (async () => {
+        await checkAPI();
+        // Auto-start
+        document.getElementById('btnStart').click();
+    })();
+    </script>
+</body>
+</html>

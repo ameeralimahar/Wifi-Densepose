@@ -193,3 +193,10 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Project specific
+pose_sample.json
+server.log
+server_error.log
+*.mp4
+data/*.db

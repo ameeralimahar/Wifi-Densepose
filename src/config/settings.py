@@ -156,8 +156,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        case_sensitive=False
+        case_sensitive=False,
+        extra="ignore"
     )
+    
+    @field_validator("debug", mode="before")
+    @classmethod
+    def validate_debug(cls, v):
+        """Handle non-boolean DEBUG env values."""
+        if isinstance(v, str) and v.lower() not in ("true", "false", "1", "0", "yes", "no"):
+            return False
+        return v
     
     @field_validator("environment")
     @classmethod
